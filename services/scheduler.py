@@ -14,7 +14,12 @@ from telegram.ext import ContextTypes
 
 from config import CHANNEL_ID, CHANNEL_WATERMARK, TIMEZONE, MAIN_MENU_ITEMS
 from services.messenger_publishers import send_messenger_post
-from database import get_all_configs, get_post_config, mark_source_item_processed
+from database import (
+    get_all_configs,
+    get_post_config,
+    get_schedule_times,
+    mark_source_item_processed,
+)
 from services.scraper import fetch_source_contents
 from services.ai_processor import process_news_with_ai, select_best_news_with_ai, render_template
 from services.image_processor import add_watermark
@@ -27,43 +32,66 @@ TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
 
 def _remove_menu_jobs(job_queue, menu_key: str) -> None:
-    for old_job in job_queue.get_jobs_by_name(f"post:{menu_key}"):
-        old_job.schedule_removal()
+    for old_job in job_queue.jobs():
+        if (
+            old_job.name == f"post:{menu_key}"
+            or old_job.name.startswith(f"post:{menu_key}:")
+        ):
+            old_job.schedule_removal()
 
 
 def schedule_menu_job(job_queue, menu_key: str, time_str: str) -> None:
     if menu_key not in VALID_MENU_KEYS:
         raise ValueError("شناسه منو برای زمان‌بندی معتبر نیست.")
+
     if not isinstance(time_str, str) or not TIME_PATTERN.fullmatch(time_str):
         raise ValueError("زمان‌بندی باید با قالب HH:MM باشد.")
+
     hour, minute = map(int, time_str.split(":"))
     timezone = ZoneInfo(TIMEZONE)
-    _remove_menu_jobs(job_queue, menu_key)
+
     job_queue.run_daily(
         scheduled_post_job,
         time=dt_time(hour=hour, minute=minute, tzinfo=timezone),
         days=tuple(range(7)),
-        data={"menu_key": menu_key},
-        name=f"post:{menu_key}",
-        job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 600},
+        data={"menu_key": menu_key, "time": time_str},
+        name=f"post:{menu_key}:{time_str}",
+        job_kwargs={
+            "max_instances": 1,
+            "coalesce": True,
+            "misfire_grace_time": 600,
+        },
     )
-    logger.info("زمان‌بندی بخش %s روی %s (%s) ثبت شد.", menu_key, time_str, TIMEZONE)
 
+    logger.info(
+        "زمان‌بندی بخش %s روی %s ثبت شد.",
+        menu_key,
+        time_str,
+    )
 
 async def refresh_menu_job(job_queue, menu_key: str) -> bool:
     if menu_key not in VALID_MENU_KEYS:
         raise ValueError("شناسه منو برای به‌روزرسانی زمان‌بندی معتبر نیست.")
+
     config = await get_post_config(menu_key)
-    required = ("template", "schedule_time", "source")
-    if not config or not config.get("template") or not config.get("schedule_time") or (not config.get("api_profile_id") and not config.get("source")) or (
-        bool(config.get("photo_enabled", 1)) and not config.get("photo_file_id")
+
+    if (
+        not config
+        or not bool(config.get("schedule_enabled", 1))
+        or not config.get("template")
+        or not config.get("schedule_time")
+        or (not config.get("api_profile_id") and not config.get("source"))
+        or (
+            bool(config.get("photo_enabled", 1))
+            and not config.get("photo_file_id")
+        )
     ):
         _remove_menu_jobs(job_queue, menu_key)
-        logger.info("زمان‌بندی بخش %s غیرفعال است؛ تنظیمات کامل نیست.", menu_key)
+        logger.info("زمان‌بندی بخش %s غیرفعال یا ناقص است.", menu_key)
         return False
+
     schedule_menu_job(job_queue, menu_key, config["schedule_time"])
     return True
-
 
 async def _download_image_url(url: str) -> bytes | None:
     parsed = urlparse(url or "")
@@ -233,6 +261,15 @@ async def scheduled_post_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.error("جاب بدون شناسه منوی معتبر اجرا شد.")
         return
     try:
+        config = await get_post_config(menu_key)
+
+        if not config or not bool(config.get("schedule_enabled", 1)):
+            logger.info(
+                "انتشار خودکار %s غیرفعال است.",
+                menu_key,
+            )
+            return
+
         success, message = await publish_menu_once(menu_key, context.bot)
         if success:
             logger.info("%s: %s", menu_key, message)

@@ -22,12 +22,25 @@ def get_quick_post_menu():
     return InlineKeyboardMarkup(buttons)
 
 
-def get_post_view_menu(menu_key):
+def get_post_view_menu(menu_key, schedule_enabled=True):
+    toggle_text = (
+        "⏸ غیرفعال‌کردن انتشار خودکار"
+        if schedule_enabled
+        else "▶️ فعال‌کردن انتشار خودکار"
+    )
+
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("✏️ ویرایش", callback_data="edit_post")],
+
+        [InlineKeyboardButton(
+            toggle_text,
+            callback_data=f"schedule_toggle_{menu_key}"
+        )],
+
         [InlineKeyboardButton("🟠 ایتا", callback_data=f"ms:open:eitaa:{menu_key}")],
         [InlineKeyboardButton("🔵 روبیکا", callback_data=f"ms:open:rubika:{menu_key}")],
         [InlineKeyboardButton("🟢 بله", callback_data=f"ms:open:bale:{menu_key}")],
+
         [InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="back_to_main")],
     ])
 

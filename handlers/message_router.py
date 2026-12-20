@@ -29,7 +29,7 @@ async def _show_config_after_save(message, menu_key):
         return
     await message.reply_text(
         format_config_view(config, menu_key),
-        reply_markup=get_post_view_menu(),
+        reply_markup=get_post_view_menu(menu_key),
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
@@ -169,7 +169,7 @@ async def handle_time_selection(update: Update, context: ContextTypes.DEFAULT_TY
         config = await get_post_config(menu_key)
         await query.edit_message_text(
             format_config_view(config, menu_key),
-            reply_markup=get_post_view_menu(),
+            reply_markup=get_post_view_menu(menu_key),
             parse_mode="HTML",
             disable_web_page_preview=True,
         )
@@ -212,7 +212,7 @@ async def handle_photo_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     config = await get_post_config(menu_key)
     await query.edit_message_text(
         format_config_view(config, menu_key),
-        reply_markup=get_post_view_menu(),
+        reply_markup=get_post_view_menu(menu_key),
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
@@ -233,7 +233,7 @@ async def handle_selection_mode(update: Update, context: ContextTypes.DEFAULT_TY
     config = await get_post_config(menu_key)
     await query.edit_message_text(
         format_config_view(config, menu_key),
-        reply_markup=get_post_view_menu(),
+        reply_markup=get_post_view_menu(menu_key),
         parse_mode="HTML",
         disable_web_page_preview=True,
     )

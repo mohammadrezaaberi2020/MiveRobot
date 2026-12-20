@@ -1,10 +1,22 @@
 """لایه دسترسی به SQLite برای تنظیمات منوها و سابقه انتشار."""
 
+import json
+import re
 import aiosqlite
 from config import DB_PATH, MAIN_MENU_ITEMS
 
 VALID_MENU_KEYS = {key for _, key in MAIN_MENU_ITEMS}
-POST_FIELDS = {"template", "schedule_time", "photo_file_id", "photo_enabled", "source", "filter_prompt", "selection_mode", "api_profile_id"}
+POST_FIELDS = {
+    "template",
+    "schedule_time",
+    "schedule_times",
+    "photo_file_id",
+    "photo_enabled",
+    "source",
+    "filter_prompt",
+    "selection_mode",
+    "api_profile_id",
+}
 VALID_SELECTION_MODES = {"latest", "popular"}
 
 
@@ -27,6 +39,7 @@ async def init_db() -> None:
                 schedule_time TEXT,
                 photo_file_id TEXT,
                 photo_enabled INTEGER NOT NULL DEFAULT 1,
+                schedule_enabled INTEGER NOT NULL DEFAULT 1,
                 source TEXT,
                 filter_prompt TEXT,
                 selection_mode TEXT NOT NULL DEFAULT 'latest',
@@ -42,6 +55,14 @@ async def init_db() -> None:
             await db.execute("ALTER TABLE post_configs ADD COLUMN photo_enabled INTEGER NOT NULL DEFAULT 1")
         if "api_profile_id" not in columns:
             await db.execute("ALTER TABLE post_configs ADD COLUMN api_profile_id TEXT")
+        if "schedule_enabled" not in columns:
+            await db.execute(
+                "ALTER TABLE post_configs ADD COLUMN schedule_enabled INTEGER NOT NULL DEFAULT 1"
+            )
+        if "schedule_times" not in columns:
+            await db.execute(
+                "ALTER TABLE post_configs ADD COLUMN schedule_times TEXT"
+            )
         await db.execute("""CREATE TABLE IF NOT EXISTS api_profiles (
             profile_id INTEGER PRIMARY KEY AUTOINCREMENT,
             category TEXT NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL,
@@ -109,7 +130,7 @@ async def get_post_config(menu_key: str):
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            """SELECT menu_key, template, schedule_time, photo_file_id, photo_enabled, source,
+            """SELECT menu_key, template, schedule_time, schedule_enabled, schedule_times, photo_file_id, photo_enabled, source,
                       filter_prompt, selection_mode, api_profile_id, updated_at
                FROM post_configs WHERE menu_key = ?""",
             (menu_key,),
@@ -124,6 +145,11 @@ async def save_post_config(menu_key: str, **fields) -> None:
     unknown = set(fields) - POST_FIELDS
     if unknown:
         raise ValueError(f"فیلد غیرمجاز برای ذخیره: {', '.join(sorted(unknown))}")
+    if "schedule_times" in fields:
+        fields["schedule_times"] = json.dumps(
+            normalize_schedule_times(fields["schedule_times"]),
+            ensure_ascii=False,
+        )
     if not fields:
         return
     for name, value in fields.items():
@@ -146,7 +172,7 @@ async def save_post_config(menu_key: str, **fields) -> None:
         await db.execute("BEGIN IMMEDIATE")
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT template, schedule_time, photo_file_id, photo_enabled, source, filter_prompt, selection_mode, api_profile_id "
+            "SELECT template, schedule_time, schedule_times, photo_file_id, photo_enabled, source, filter_prompt, selection_mode, api_profile_id "
             "FROM post_configs WHERE menu_key = ?", (menu_key,)
         ) as cursor:
             row = await cursor.fetchone()
@@ -159,11 +185,12 @@ async def save_post_config(menu_key: str, **fields) -> None:
             current["selection_mode"] = "latest"
         await db.execute(
             """INSERT INTO post_configs
-               (menu_key, template, schedule_time, photo_file_id, photo_enabled, source, filter_prompt, selection_mode, api_profile_id, updated_at)
+               (menu_key, template, schedule_time, schedule_times, photo_file_id, photo_enabled, source, filter_prompt, selection_mode, api_profile_id, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                ON CONFLICT(menu_key) DO UPDATE SET
                  template=excluded.template,
                  schedule_time=excluded.schedule_time,
+                 schedule_times=excluded.schedule_times,
                  photo_file_id=excluded.photo_file_id,
                  photo_enabled=excluded.photo_enabled,
                  source=excluded.source,
@@ -182,7 +209,7 @@ async def get_all_configs():
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            """SELECT menu_key, template, schedule_time, photo_file_id, photo_enabled, source,
+            """SELECT menu_key, template, schedule_time, schedule_enabled, schedule_times, photo_file_id, photo_enabled, source,
                       filter_prompt, selection_mode, api_profile_id, updated_at
                FROM post_configs
                WHERE template IS NOT NULL AND template != ''
@@ -225,7 +252,7 @@ async def get_all_post_configs():
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            """SELECT menu_key, template, schedule_time, photo_file_id, photo_enabled, source,
+            """SELECT menu_key, template, schedule_time, schedule_enabled, schedule_times, photo_file_id, photo_enabled, source,
                       filter_prompt, selection_mode, api_profile_id, updated_at
                FROM post_configs ORDER BY menu_key"""
         ) as cursor:
@@ -369,3 +396,68 @@ async def set_messenger_enabled(menu_key: str, provider: str, enabled: bool) -> 
             (menu_key, provider, int(enabled)),
         )
         await db.commit()
+
+
+async def set_schedule_enabled(menu_key: str, enabled: bool) -> None:
+    _validate_menu_key(menu_key)
+
+    if not isinstance(enabled, bool):
+        raise TypeError("مقدار enabled باید True یا False باشد.")
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO post_configs (menu_key) VALUES (?)",
+            (menu_key,),
+        )
+
+        await db.execute(
+            """
+            UPDATE post_configs
+            SET schedule_enabled = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE menu_key = ?
+            """,
+            (int(enabled), menu_key),
+        )
+
+        await db.commit()
+
+def normalize_schedule_times(times):
+    if not isinstance(times, (list, tuple)):
+        raise TypeError("زمان‌ها باید به‌صورت فهرست ارسال شوند.")
+
+    result = []
+
+    for value in times:
+        if not isinstance(value, str) or not re.fullmatch(
+            r"(?:[01]\d|2[0-3]):[0-5]\d",
+            value,
+        ):
+            raise ValueError(f"زمان نامعتبر است: {value}")
+
+        if value not in result:
+            result.append(value)
+
+    if not 1 <= len(result) <= 4:
+        raise ValueError("تعداد زمان‌های انتشار باید بین ۱ تا ۴ باشد.")
+
+    return sorted(result)
+
+
+async def get_schedule_times(menu_key: str):
+    config = await get_post_config(menu_key)
+
+    if not config:
+        return []
+
+    raw = config.get("schedule_times")
+
+    if raw:
+        try:
+            values = json.loads(raw)
+            return normalize_schedule_times(values)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+
+    # سازگاری با تنظیمات نسخه‌های قدیمی
+    old_time = config.get("schedule_time")
+    return [old_time] if old_time else []

@@ -170,6 +170,9 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "back_to_filter_menu":
         await filter_flow.back_to_filter_menu(update, context)
 
+    elif data.startswith("schedule_toggle_"):
+        await menus.toggle_schedule(update, context)
+
     # منوی اصلی
     elif data.startswith("menu_"):
         await menus.open_menu_item(update, context)

@@ -4,7 +4,13 @@ import html
 from telegram import Update
 from telegram.ext import ContextTypes
 from config import MAIN_MENU_ITEMS
-from database import get_post_config, get_all_post_configs
+from services.scheduler import refresh_menu_job
+from database import (
+    get_post_config,
+    get_all_post_configs,
+    set_schedule_enabled,
+    get_schedule_times,
+)
 from keyboards import get_main_menu, get_post_view_menu, get_filter_menu, get_quick_post_menu, get_setup_menu
 
 VALID_MENU_KEYS = {key for _, key in MAIN_MENU_ITEMS}
@@ -61,8 +67,33 @@ def format_config_view(config: dict, menu_key: str) -> str:
     name = html.escape(menu_display_name(menu_key))
     template_value = config.get("template")
     template = html.escape(template_value) if template_value else "➖ تنظیم نشده"
-    schedule_value = config.get("schedule_time")
-    schedule = html.escape(schedule_value) if schedule_value else "➖ تنظیم نشده"
+    schedule_times = config.get("schedule_times")
+    if schedule_times:
+        import json
+        try:
+            schedule_list = json.loads(schedule_times)
+        except (ValueError, TypeError):
+            schedule_list = []
+
+    else:
+        schedule_list = (
+            [config["schedule_time"]]
+            if config.get("schedule_time")
+            else []
+        )
+
+    schedule = (
+        "، ".join(html.escape(x) for x in schedule_list)
+        if schedule_list
+        else "➖ تنظیم نشده"
+    )
+
+    schedule_enabled = bool(config.get("schedule_enabled", 1))
+    schedule_status = (
+        "✅ فعال"
+        if schedule_enabled
+        else "⏸ غیرفعال"
+    )
     source_value = config.get("source")
     source = html.escape(source_value) if source_value else "➖ تنظیم نشده"
     selection_mode = (
@@ -87,6 +118,7 @@ def format_config_view(config: dict, menu_key: str) -> str:
         f"وضعیت تنظیمات: <b>{configured} از ۳ مورد اصلی ثبت شده</b>\n\n"
         f"📝 <b>قالب:</b>\n<pre>{template[:2500]}</pre>\n"
         f"⏰ <b>زمان‌بندی:</b> {schedule}\n"
+        f"🤖 <b>انتشار خودکار:</b> {schedule_status}\n"
         f"🎯 <b>روش انتخاب:</b> {selection_mode}\n"
         f"🔗 <b>منبع:</b> {source[:1500]}\n"
         f"🔌 <b>پروفایل API:</b> {api_status}\n"
@@ -97,7 +129,10 @@ def format_config_view(config: dict, menu_key: str) -> str:
 async def show_config_view(target, config: dict, menu_key: str):
     await target.edit_message_text(
         format_config_view(config, menu_key),
-        reply_markup=get_post_view_menu(menu_key),
+        reply_markup=get_post_view_menu(
+            menu_key,
+            bool(config.get("schedule_enabled", 1)),
+        ),
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
@@ -229,3 +264,26 @@ async def open_quick_post_menu(update: Update, context: ContextTypes.DEFAULT_TYP
         reply_markup=get_quick_post_menu(),
         parse_mode="HTML",
     )
+
+async def toggle_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    menu_key = (query.data or "").removeprefix("schedule_toggle_")
+
+    if menu_key not in VALID_MENU_KEYS:
+        await query.answer("شناسه منو معتبر نیست.", show_alert=True)
+        return
+
+    config = await get_post_config(menu_key)
+    current_enabled = bool(config.get("schedule_enabled", 1)) if config else True
+    new_enabled = not current_enabled
+
+    await set_schedule_enabled(menu_key, new_enabled)
+    await refresh_menu_job(context.application.job_queue, menu_key)
+
+    config = await get_post_config(menu_key)
+
+    await query.answer(
+        "انتشار خودکار فعال شد." if new_enabled else "انتشار خودکار غیرفعال شد."
+    )
+
+    await show_config_view(query, config, menu_key)
